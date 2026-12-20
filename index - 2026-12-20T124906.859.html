@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<!--
+=====================================================================================
+ SonicMark — Ultrasonic Proximity Attendance (Computer Engg, VI Sem, Section B)
+ © 2026 Piyush Deshkar. All rights reserved. Original work — see LICENSE. Unauthorised copying, modification or redistribution is prohibited.
+ NEW: Step-2 'Set up your workspace' screen (SECTION 9b) — saved on the phone + Firestore workspaces/{uid}
+ Single file · HTML + CSS + vanilla JS · NO framework · libraries: Firebase (Google sign-in + Firestore), qrcode-generator, jsQR (only if needed) — all free CDNs
+ Only built-in browser APIs are used:
+   Web Audio API (OscillatorNode, GainNode, AnalyserNode) · getUserMedia (mic + camera) · WebAuthn (fingerprint passkey)
+   Canvas 2D · localStorage · Wake Lock · Vibration · Blob/URL (manifest, CSV)
+ HOW IT WORKS: Phone 1 plays the 4-digit PIN as tones (Long range 15-16.5 kHz or Silent 18-19.5 kHz, 1 frequency per digit);
+ Phone 2 listens with the mic, runs FFT, checks the known tone frequencies of both modes and decodes the PIN (+ checksum). Student then confirms with fingerprint (WebAuthn); old phones scan a rotating QR from the teacher. Data goes to Firestore.
+-------------------------------------------------------------------------------------
+ CODE MAP (line numbers)
+  1-30       0. HEADER  → project description, libraries used, this map, <html> tag
+  31-37      1. HEAD  → title, theme colour, app icon (image link for favicon, splash, home screen)
+  38-112     2. CSS  → Google-style look (colours, cards, buttons, tabs, animations)
+  113-187    3. HTML BODY  → splash, header, 2 mode tabs, Phone 1 panel, Phone 2 panel, success screen
+  188-201    4. JS CONSTANTS & HELPERS  → tone table (2 modes), Section-B roll list, utility functions
+  202-205    5. TABS  → switch between System Mode and Attendee Mode
+  206-237    6. TRANSMITTER (Phone 1)  → OscillatorNode plays: [sync] [d1] [d2] [d3] [d4] [check] then a short pause, in a loop
+  238-253    7. DECODER  → turns the stream of detected tone labels into a PIN (pure logic, no audio/DOM)
+  254-306    8. RECEIVER (Phone 2)  → mic -> AnalyserNode (FFT) -> check the known tones -> decoder -> save
+  307-365    9. CLOUD  → Firebase Google sign-in, Firestore class session, teacher panel, rotating QR, login screen
+  366-411    10. FINGERPRINT (WebAuthn passkey) & QR FALLBACK  → student side
+  412-420    11. RECORDS  → localStorage table, CSV download, clear
+  421-433    12. EXTRAS & START-UP  → success chime + vibration, installable-app manifest, first render
+=====================================================================================
+-->
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- ===== SECTION 1: HEAD — title, theme colour, app icon (image link for favicon, splash, home screen) ===== -->
+<title>SonicMark — Attendance you can hear</title>
+<meta name="theme-color" content="#ffffff"><meta name="author" content="Piyush Deshkar"><meta name="copyright" content="© 2026 Piyush Deshkar. All rights reserved."><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="SonicMark">
+<link rel="icon" href="https://i.ibb.co/vCtzSqxC/image-30d03628-1.jpg"><link rel="apple-touch-icon" href="https://i.ibb.co/vCtzSqxC/image-30d03628-1.jpg">
+<script>const IC="https://i.ibb.co/vCtzSqxC/image-30d03628-1.jpg";</script>
+
+<style>
+/* ===== SECTION 2: CSS — Google-style look (colours, cards, buttons, tabs, animations) ===== */
+/* 2.1 Theme colours (light + automatic dark mode) */
+:root{--bg:#f8f9fa;--card:#fff;--tx:#202124;--mu:#5f6368;--pr:#1a73e8;--ok:#188038;--er:#d93025;--bd:#dadce0;--tn:#e8f0fe;--f:"Google Sans",Roboto,system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#202124;--card:#2d2e31;--tx:#e8eaed;--mu:#9aa0a6;--bd:#3c4043;--tn:#2b3a55;--pr:#8ab4f8}}
+/* 2.2 Page, header bar, tabs, cards */
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:var(--f);background:var(--bg);color:var(--tx)}
+.w{max-width:560px;margin:0 auto;padding:0 14px 40px}
+.bar{display:flex;align-items:center;gap:12px;padding:14px 2px 10px}.bar img{width:40px;height:40px;border-radius:10px}.bar h1{font-size:20px;font-weight:500;margin:0}
+.sub,small{color:var(--mu)}.sub{font-size:12.5px}.hide{display:none!important}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--tn);padding:4px;border-radius:999px;position:sticky;top:6px;z-index:5;box-shadow:0 1px 3px rgba(60,64,67,.25)}
+.tabs button{padding:9px 4px;border:0;background:none;color:var(--tx);border-radius:999px;font:500 13px/1.25 var(--f);transition:.2s}.tabs .on{background:var(--pr);color:#fff}.tabs small{color:inherit;opacity:.8}
+.card{background:var(--card);border-radius:20px;padding:18px;margin-top:14px;box-shadow:0 1px 2px rgba(60,64,67,.3),0 1px 3px 1px rgba(60,64,67,.15)}
+/* 2.3 Form controls and buttons */
+label{display:block;font-size:12.5px;font-weight:500;color:var(--mu);margin-bottom:6px}
+input,select{width:100%;padding:13px 14px;font:18px var(--f);border:1px solid var(--bd);border-radius:12px;background:var(--card);color:var(--tx);outline:0}input:focus,select:focus{border:2px solid var(--pr);padding:12px 13px}
+.row{display:flex;gap:8px;align-items:end}.row>*{flex:1}.row .sm{flex:0 0 auto}
+.btn{width:100%;padding:14px;border:0;border-radius:999px;background:var(--pr);color:#fff;font:500 15px var(--f);margin-top:14px;box-shadow:0 1px 2px rgba(60,64,67,.3);transition:.15s}.btn:active{transform:scale(.98)}
+.btn.alt{background:none;color:var(--pr);border:1px solid var(--bd);margin-top:8px;padding:11px;box-shadow:none}.btn.stop{background:var(--er)}
+.st{font-size:13px;color:var(--mu);margin-top:8px;min-height:18px}.st.ok{color:var(--ok)}.st.er{color:var(--er)}
+/* 2.4 Transmitter: PIN text and pulsing waves */
+.pin{font:500 46px/1 var(--f);letter-spacing:12px;text-align:center;padding-left:12px;color:var(--pr)}
+.wave{height:150px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.wave i{position:absolute;width:30px;height:30px;border-radius:50%;border:3px solid #1a73e8;opacity:0}
+.wave i:nth-child(2){border-color:#ea4335;animation-delay:.6s}.wave i:nth-child(3){border-color:#fbbc04;animation-delay:1.2s}.wave i:nth-child(4){border-color:#34a853;animation-delay:1.8s}
+.wave.on i{animation:ring 2.4s ease-out infinite}.wave b{width:26px;height:26px;border-radius:50%;background:#1a73e8;z-index:1}.wave.on b{animation:beat 1.2s ease-in-out infinite}
+@keyframes ring{0%{transform:scale(1);opacity:.9}100%{transform:scale(7);opacity:0}}@keyframes beat{50%{transform:scale(1.25)}}
+/* 2.5 Receiver: spectrum canvas, debug boxes, level bar, PIN digit boxes, records table */
+canvas{width:100%;height:120px;background:#0b1220;border-radius:14px;display:block}
+.dbg{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;font-size:12px}.dbg div{background:var(--tn);border-radius:12px;padding:8px;text-align:center;color:var(--mu)}.dbg b{display:block;font-size:15px;font-weight:500;color:var(--tx)}
+.lvl{height:8px;background:var(--tn);border-radius:6px;overflow:hidden;margin-top:10px}.lvl i{display:block;height:100%;width:0;background:var(--mu);transition:width .08s}
+.dg{display:flex;gap:8px;justify-content:center;margin-top:12px}.dg span{width:46px;height:54px;display:grid;place-items:center;border:2px solid var(--bd);border-radius:12px;font:500 26px var(--f)}.dg .f{border-color:var(--ok);color:var(--ok);background:rgba(52,168,83,.08)}
+table{width:100%;border-collapse:collapse;font-size:12.5px}td,th{padding:7px 4px;border-bottom:1px solid var(--bd);text-align:left}th{color:var(--mu);font-weight:500}
+/* 2.6 Splash screen */
+#spl{position:fixed;inset:0;z-index:99;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;animation:out .45s 1.5s forwards}
+#spl img{width:150px;height:150px;animation:zoom .7s cubic-bezier(.2,.9,.3,1.2) both}
+#spl h2{margin:14px 0 2px;font:500 26px var(--f);color:#202124;animation:up .6s .3s both}#spl p{margin:0;color:#5f6368;font:14px var(--f);animation:up .6s .45s both}
+@keyframes out{to{opacity:0;visibility:hidden}}@keyframes zoom{from{transform:scale(.5);opacity:0}}@keyframes up{from{transform:translateY(10px);opacity:0}}
+/* 2.7 Success screen (Google-Pay-style green tick) */
+#done{position:fixed;inset:0;z-index:60;background:var(--card);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center}
+.tk{position:relative;width:132px;height:132px;display:grid;place-items:center}
+.tk .c,.tk .r{position:absolute;inset:0;border-radius:50%}.tk .c{background:#1e8e3e;animation:pop .5s cubic-bezier(.2,1.4,.4,1) both}
+.tk .r{border:3px solid #34a853;opacity:0;animation:rip 1.4s .35s ease-out 2}.tk .r.b{animation-delay:.75s}
+.tk svg{position:relative;width:74px;height:74px}.tk path{fill:none;stroke:#fff;stroke-width:6;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:60;stroke-dashoffset:60;animation:draw .45s .4s ease-out forwards}
+@keyframes pop{from{transform:scale(0)}}@keyframes rip{0%{transform:scale(1);opacity:.8}100%{transform:scale(2.3);opacity:0}}@keyframes draw{to{stroke-dashoffset:0}}
+#done h2{font:500 24px var(--f);margin:22px 0 4px;animation:up .5s .6s both}#done .nm{font-size:20px;font-weight:500;animation:up .5s .7s both}
+.dt{width:100%;max-width:360px;margin:18px 0;padding:6px 16px;background:var(--tn);border-radius:16px;animation:up .5s .8s both}
+.dt div{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--bd);font-size:14px}.dt div:last-child{border:0}.dt span{color:var(--mu)}
+#done .btn{max-width:360px;animation:up .5s .9s both}
+/* 2.8 QR scanner screen, teacher panel */
+#cam{position:fixed;inset:0;z-index:80;background:#000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px}
+#cam video{width:min(92vw,420px);aspect-ratio:1;object-fit:cover;border-radius:16px;border:3px solid #fff;background:#222}
+#cam p{color:#fff;margin:0;text-align:center}#cam .btn{max-width:420px;color:#fff;border-color:#555}
+#qr{width:240px;max-width:100%;image-rendering:pixelated;background:#fff;padding:8px;border-radius:12px}
+/* 2.9 Login screen (first screen of the app) */
+#sLogin{position:fixed;inset:0;z-index:90;background:var(--bg);overflow:auto}
+#sLogin::before,#sLogin::after{content:"";position:absolute;width:420px;height:420px;border-radius:50%;pointer-events:none;background:repeating-radial-gradient(circle,transparent 0 38px,rgba(26,115,232,.10) 38px 40px)}
+#sLogin::before{right:-150px;top:-150px}#sLogin::after{left:-190px;bottom:-190px}
+.lw{position:relative;z-index:1;max-width:420px;min-height:100%;margin:0 auto;padding:44px 20px 24px;display:flex;flex-direction:column;align-items:center;text-align:center}
+.lw h1{font:500 30px var(--f);margin:10px 0 2px}.lw h2{font:500 22px var(--f);margin:0 0 4px}
+.roles{display:flex;gap:10px;margin:26px 0 18px;flex-wrap:wrap;justify-content:center}
+.roles button{display:flex;align-items:center;gap:6px;padding:9px 16px;border:1px solid var(--bd);border-radius:999px;background:var(--card);color:var(--tx);font:500 14px var(--f)}
+.roles button.on{background:var(--tn);border-color:#aecbfa;color:var(--pr)}
+.lc{width:100%;padding:22px 20px;text-align:center}
+.gb{width:100%;display:flex;align-items:center;justify-content:center;gap:10px;padding:12px;border:1px solid var(--bd);border-radius:999px;background:var(--card);color:var(--tx);font:500 15px var(--f);margin-top:16px}
+.or{display:flex;align-items:center;gap:12px;color:var(--mu);font-size:13px;margin:16px 0}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--bd)}
+.lf{position:relative;text-align:left;border:1px solid var(--bd);border-radius:12px;padding:15px 12px 11px 42px}
+.lf label{position:absolute;top:-8px;left:10px;background:var(--card);padding:0 5px;margin:0;font-size:11.5px}
+.lf svg{position:absolute;left:13px;top:50%;margin-top:-9px;color:var(--mu)}
+.lf input{border:0;padding:0;background:none;font-size:15px}.lf input:focus{border:0;padding:0}.lf:focus-within{border-color:var(--pr)}
+#lcont{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:16px}
+.lw a{color:var(--pr);text-decoration:none}
+/* 2.10 Workspace screen (step 2 of 2, shown once after login) */
+#sWork{position:fixed;inset:0;z-index:91;background:var(--bg);overflow:auto}
+#sWork::before,#sWork::after{content:"";position:absolute;width:420px;height:420px;border-radius:50%;pointer-events:none;background:repeating-radial-gradient(circle,transparent 0 38px,rgba(26,115,232,.10) 38px 40px)}
+#sWork::before{right:-150px;top:-150px}#sWork::after{left:-190px;bottom:-190px}
+.lw.ww{padding-top:18px}
+.wtop{align-self:stretch;display:flex;align-items:center;gap:14px;margin-bottom:22px}
+.wback{background:none;border:0;color:var(--tx);padding:6px;margin-left:-6px;display:grid;place-items:center;border-radius:50%}
+.pill{display:inline-block;background:var(--tn);color:var(--pr);border-radius:999px;padding:5px 14px;font:500 12.5px var(--f)}
+.ww h1{font-size:28px;margin:14px 0 4px}
+.seg{display:flex;width:100%;border:1px solid var(--bd);border-radius:999px;background:var(--card);margin:22px 0 16px;padding:3px;gap:2px}
+.seg button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:9px 4px;border:0;background:none;color:var(--tx);border-radius:999px;font:500 14px var(--f)}
+.seg button.on{background:var(--tn);color:var(--pr)}
+.seg .ck{display:none}.seg .on .ck{display:block}.seg .on .ic{display:none}
+.wf{margin-top:20px}.wf:first-of-type{margin-top:6px}
+.qc{display:flex;flex-wrap:wrap;gap:6px}
+.qc button{padding:7px 11px;border:1px solid var(--bd);border-radius:999px;background:var(--card);color:var(--tx);font:500 13px var(--f)}
+.qc button.on{background:var(--tn);border-color:#aecbfa;color:var(--pr)}
+.wbot{margin-top:auto;width:100%;padding-top:28px;text-align:center}
+#wcont{position:relative;display:flex;align-items:center;justify-content:center;margin-top:0}#wcont svg{position:absolute;right:22px}
+.wskip{background:none;border:0;color:var(--pr);font:500 14px var(--f);padding:12px;margin-top:4px}
+/* 2.11 App shell: app bar, bottom nav, host console, check-in, session screen */
+.tabs,#hi{display:none!important}
+.w{padding-bottom:96px}
+.bar{position:sticky;top:0;z-index:20;background:var(--bg);margin:0 -14px;padding:10px 14px;border-bottom:1px solid var(--bd);gap:10px}
+.bar h1{font:500 19px var(--f)}
+.chip{display:inline-flex;align-items:center;gap:6px;font:500 11.5px var(--f);color:var(--tx);border:1px solid var(--bd);border-radius:999px;padding:2px 9px;background:var(--card)}
+.chip::before{content:"";width:7px;height:7px;border-radius:50%;background:#34a853}
+.ib{background:none;border:0;color:var(--mu);width:38px;height:38px;border-radius:50%;display:grid;place-items:center;flex:none}.ib:active{background:var(--tn)}
+.bar .ib{margin-left:auto}.av{width:34px;height:34px;border-radius:50%;background:var(--pr) center/cover;color:#fff;display:grid;place-items:center;font:500 15px var(--f);flex:none}
+#nav{position:fixed;left:0;right:0;bottom:0;z-index:30;display:flex;justify-content:center;gap:0;background:var(--card);border-top:1px solid var(--bd);padding:6px 0 max(8px,env(safe-area-inset-bottom))}
+#nav button{flex:1;max-width:140px;background:none;border:0;color:var(--mu);font:500 11.5px var(--f);display:flex;flex-direction:column;align-items:center;gap:3px;padding:2px}
+#nav button span{width:56px;height:28px;border-radius:99px;display:grid;place-items:center;transition:.2s}#nav button.on{color:var(--tx)}#nav button.on span{background:var(--tn);color:var(--pr)}
+.cth{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}.cth b{font:500 16px var(--f)}
+.bd2{display:inline-flex;align-items:center;gap:6px;font:600 10px var(--f);letter-spacing:.4px;color:#188038;background:rgba(52,168,83,.14);border-radius:99px;padding:4px 9px}.bd2 i{width:6px;height:6px;border-radius:50%;background:#34a853;animation:beat 1.2s infinite}
+.pinr{display:flex;align-items:center;justify-content:center;gap:4px;font:500 26px var(--f);margin:16px 0 12px}.pinr b{font-weight:500;letter-spacing:2px}.pinr .ib{color:var(--pr)}
+.seg2{display:flex;border:1px solid var(--bd);border-radius:12px;overflow:hidden}.seg2 button{flex:1;padding:10px 4px;border:0;background:none;color:var(--tx);font:500 13px var(--f)}.seg2 button+button{border-left:1px solid var(--bd)}.seg2 .on{background:var(--tn);color:var(--pr)}
+#p1 .wave{height:190px}#p1 .wave b{width:74px;height:74px;display:grid;place-items:center;background:var(--card);color:var(--mu);box-shadow:0 0 0 3px #fbbc04,0 0 0 24px var(--card),0 0 0 27px #ea4335,0 0 0 48px var(--card),0 0 0 51px #4285f4}
+.row2{display:flex;align-items:center;gap:12px}.row2 .btn{margin:0}.dot{width:22px;height:22px;border-radius:50%;background:var(--bd);flex:none}.dot.on{background:#34a853;box-shadow:0 0 0 5px rgba(52,168,83,.2)}
+.c{text-align:center}
+.qrc{display:flex;align-items:center;justify-content:space-between;gap:12px}.qrc b{font:500 15px var(--f)}.qb,#qph{width:112px;border:1px solid var(--bd);border-radius:12px;padding:8px;text-align:center;flex:none}
+#qph{display:none;align-items:center;justify-content:center;min-height:100px;font-size:11px;color:var(--mu)}#qrbox.hide+#qph{display:flex}.qb img{width:92px;padding:3px;display:block;margin:auto}.qb small{font-size:10.5px}
+.pillb{display:inline-block;background:var(--tn);color:var(--pr);font:500 12px var(--f);border-radius:8px;padding:4px 9px;margin:6px 0 4px}
+.xs{width:auto!important;margin:0!important;padding:7px 14px!important;font-size:13px!important;background:var(--tn)!important;border:0!important;display:inline-flex;align-items:center;gap:6px}
+.ci,.rc{display:flex;align-items:center;gap:10px;padding:9px 0}.cn{flex:1;min-width:0}.cn b{display:block;font:500 14px var(--f);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cn small{font-size:11.5px}
+.avs{width:34px;height:34px;border-radius:50%;color:#fff;display:grid;place-items:center;font:500 14px var(--f);flex:none}.mt{display:flex;align-items:center;gap:4px;font-size:11.5px;color:var(--mu);white-space:nowrap}
+.rc{border:1px solid var(--bd);border-radius:14px;padding:10px 12px;margin-top:8px}.rc .ok{width:30px;height:30px;border-radius:50%;background:#188038;color:#fff;display:grid;place-items:center;flex:none}.rc .tm{font-size:12px;color:var(--mu);text-align:right}.rc .chip::before{display:none}.rc small.chip{display:inline-block;margin-top:3px}
+.lis{background:rgba(52,168,83,.14);color:#188038;font:600 10px var(--f);letter-spacing:.4px;border-radius:99px;padding:4px 9px}
+#cv{background:none;height:110px;margin-top:8px}
+.cps{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin:10px 0 4px}.cps>span{font:500 12px var(--f);border-radius:99px;padding:5px 10px;background:var(--tn);color:var(--pr)}.cps b{font-weight:500}.cps #dg{display:inline-flex;gap:2px;margin:0}.cps #dg span{width:auto;height:auto;border:0;font:500 12px var(--f);display:inline}.cps #dg .f{background:none}
+.micw{display:grid;place-items:center;height:170px}.mic{position:relative;width:84px;height:84px;border-radius:50%;border:0;background:var(--pr);color:#fff;display:grid;place-items:center;box-shadow:0 4px 14px rgba(26,115,232,.4)}
+.mic::before,.mic::after{content:"";position:absolute;border-radius:50%;border:3px solid rgba(52,168,83,.35);inset:-18px}.mic::after{inset:-36px;border-color:rgba(26,115,232,.18)}.micw.on .mic{animation:beat 1.2s infinite}
+.sw{position:relative;width:52px;height:32px;flex:none}.sw input{opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;z-index:2}.sw i{position:absolute;inset:0;border-radius:99px;background:var(--bd);transition:.2s}.sw i::after{content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:50%;background:#fff;transition:.2s}.sw input:checked+i{background:var(--pr)}.sw input:checked+i::after{transform:translateX(20px)}
+.trow{display:flex;align-items:center;gap:12px;text-align:left;padding-top:14px;margin-top:16px;border-top:1px solid var(--bd)}.trow>div{flex:1}.trow b{font:500 14px var(--f);display:block}
+#sSess{position:fixed;inset:0;z-index:92;background:var(--bg);overflow:auto}#sSess::before,#sSess::after{content:"";position:absolute;width:420px;height:420px;border-radius:50%;pointer-events:none;background:repeating-radial-gradient(circle,transparent 0 38px,rgba(26,115,232,.10) 38px 40px)}#sSess::before{right:-150px;top:-150px}#sSess::after{left:-190px;bottom:-190px}
+.lf>span{position:absolute;left:13px;top:50%;margin-top:-10px;color:var(--mu)}.lf>span svg{position:static;margin:0}.lf.np{padding-left:12px}.lf textarea{border:0;background:none;color:var(--tx);font:15px var(--f);width:100%;resize:none;outline:0;padding:0;height:80px}
+.lf input[type=date],.lf input[type=time]{font-size:14px;color-scheme:light dark}.g3{display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:8px}.g3 .lf{padding-right:6px}.g3 .lf.np{padding-left:8px}
+.sbot{display:flex;gap:10px;width:100%;margin-top:auto;padding-top:24px}.sbot .btn{margin:0;display:flex;align-items:center;justify-content:center;gap:8px}
+</style></head>
+
+<body>
+<!-- ===== SECTION 3: HTML BODY — splash, header, 2 mode tabs, Phone 1 panel, Phone 2 panel, success screen ===== -->
+<div id="spl"><img id="si" alt=""><h2>SonicMark</h2><p>Attendance you can hear</p></div><script>si.src=IC;</script>
+<!-- 3.0 Login screen: role chips, Google sign-in, roll / member id, Continue -->
+<div id="sLogin"><div class="lw">
+ <div><svg viewBox="0 0 80 64" width="84" height="66"><g stroke-linecap="round" stroke-width="7"><path stroke="#1a73e8" d="M6 25v14M19 17v30"/><path stroke="#ea4335" d="M32 4v56"/><path stroke="#fbbc04" d="M45 21v22"/><path stroke="#34a853" d="M58 14v36"/><path stroke="#1a73e8" d="M71 24v16"/></g></svg></div><h1>SonicMark</h1><div class="sub">Attendance you can hear</div>
+ <div class="roles" id="roles"><button data-r="attendee" class="on"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>Attendee</button><button data-r="host"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>Host</button><button data-r="custom"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Custom</button></div>
+ <div class="card lc"><h2>Welcome back</h2><div class="sub">Sign in to check in or host a session</div>
+  <button class="gb" id="lgin"><svg viewBox="0 0 48 48" width="20" height="20"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.9 2.4 30.4 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.3-4.6 6.9l7.4 5.7c4.3-4 6.9-9.9 6.9-17.1z"/><path fill="#FBBC05" d="M10.5 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.2.8-4.7l-7.9-6.1C.9 16.4 0 20.1 0 24s.9 7.6 2.6 10.8z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.4-5.7c-2.1 1.4-4.8 2.3-8.5 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>Sign in with Google</button>
+  <div class="or">or</div>
+  <div class="lf"><label>Roll Number or Member ID</label><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg><input id="lmid" placeholder="e.g., B301 or name@college.edu" autocomplete="off" autocapitalize="characters"></div>
+  <button class="btn" id="lcont">Continue <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+  <div class="st" id="lsa" style="text-align:center"></div>
+  <div class="sub" style="margin-top:6px">Trouble signing in? <a href="mailto:co.2024.prdeshkar@bitwardha.ac.in">Contact support</a></div></div>
+ <div class="sub" style="margin-top:auto;padding-top:22px;font-size:11.5px">© 2026 Piyush Deshkar · All rights reserved</div>
+</div></div>
+<!-- 3.0b Workspace screen: step 2 of 2 (type, organization, session name, section, quick category) -->
+<div class="hide" id="sWork"><div class="lw ww">
+ <div class="wtop"><button class="wback" id="wback" aria-label="Back"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5m6-6-6 6 6 6"/></svg></button>
+  <svg viewBox="0 0 80 64" width="30" height="24"><g stroke-linecap="round" stroke-width="8"><path stroke="#1a73e8" d="M6 25v14M19 17v30"/><path stroke="#ea4335" d="M32 4v56"/><path stroke="#fbbc04" d="M45 21v22"/><path stroke="#34a853" d="M58 14v36"/><path stroke="#1a73e8" d="M71 24v16"/></g></svg></div>
+ <span class="pill">Step 2 of 2</span><h1>Set up your workspace</h1><div class="sub">Choose a session type or customize details for check-ins</div>
+ <div class="seg" id="wseg">
+  <button data-t="event" class="on"><svg class="ck" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><span class="ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg></span>Event</button>
+  <button data-t="class"><svg class="ck" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><span class="ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 9 10-5 10 5-10 5z"/><path d="M6 11.5V16c0 1.5 2.7 3 6 3s6-1.5 6-3v-4.5"/></svg></span>Class</button>
+  <button data-t="custom"><svg class="ck" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg><span class="ic"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 20 11-11M14 5l1-2 1 2 2 1-2 1-1 2-1-2-2-1zM18 13l.7-1.4.7 1.4 1.4.7-1.4.7-.7 1.4-.7-1.4-1.4-.7z"/></svg></span>Custom</button>
+ </div>
+ <div class="card lc" style="margin-top:0;text-align:left">
+  <div class="lf wf"><label for="wOrg">Organization / Workspace</label><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="1"/><path d="M9 8h2M13 8h2M9 12h2M13 12h2M9 16h2M13 16h2"/></svg><input id="wOrg" maxlength="60" autocomplete="off" placeholder="e.g., Google Developer Group, Acme Corp, MIT"></div>
+  <div class="lf wf"><label for="wName">Event / Class / Session Name</label><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5c3-1.5 6-1.5 9 1 3-2.5 6-2.5 9-1v14c-3-1.5-6-1.5-9 1-3-2.5-6-2.5-9-1z"/><path d="M12 6v14"/></svg><input id="wName" maxlength="60" autocomplete="off" placeholder="e.g., Global Hackathon 2026 or Computer Engg"></div>
+  <div class="lf wf"><label for="wSec">Section / Room / Track (Optional)</label><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg><input id="wSec" maxlength="40" autocomplete="off" placeholder="e.g., Track B, Section B, Hall 4"></div>
+  <div class="sub" style="margin:20px 0 8px">Quick categories</div><div class="qc" id="wchips"></div>
+ </div>
+ <div class="wbot">
+  <div class="st" id="wst" style="margin:0 0 6px;text-align:center"></div>
+  <button class="btn" id="wcont">Continue to Dashboard <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+  <button class="wskip" id="wskip">Skip for now</button>
+ </div>
+</div></div>
+<div class="w">
+ <div class="bar"><img id="hi" alt=""><svg viewBox="0 0 80 64" width="30" height="24" style="flex:none"><g stroke-linecap="round" stroke-width="8"><path stroke="#1a73e8" d="M6 25v14M19 17v30"/><path stroke="#ea4335" d="M32 4v56"/><path stroke="#fbbc04" d="M45 21v22"/><path stroke="#34a853" d="M58 14v36"/><path stroke="#1a73e8" d="M71 24v16"/></g></svg><div style="min-width:0"><h1 id="ttl">Host Console</h1><span class="chip" id="hsub">SonicMark</span></div><button class="ib hide" id="newS" aria-label="New session"><span data-i="plus"></span></button><div class="av" id="av"></div></div>
+ <div class="card" id="auth" style="margin-top:8px;padding:10px 14px"><div style="display:flex;align-items:center;gap:10px"><span id="who" class="sub" style="flex:1">Not signed in</span><button class="btn alt" id="gin" style="margin:0;width:auto;padding:8px 14px">Sign in with Google</button></div><div class="st" id="sa" style="margin:0;min-height:0"></div>
+ <label class="sub" style="display:flex;gap:8px;align-items:center;margin:6px 0 0"><input type="checkbox" id="demo" style="width:auto;padding:0">Demo mode — no login, works offline, saves only on this phone</label></div>
+ <div class="tabs"><button id="t1" class="on">System Mode<br><small>Phone 1 · Transmitter</small></button><button id="t2">Attendee Mode<br><small>Phone 2 · Receiver</small></button></div>
+
+ <!-- 3.1 Host Console · Broadcast -->
+ <section id="p1" class="hide">
+  <div class="card"><div class="cth"><b>Ultrasonic Broadcast</b><span class="bd2 hide" id="liveB"><i></i>LIVE BROADCASTING</span></div>
+   <div class="sub">Transmitting acoustic check-in signal via high-frequency ultrasound</div>
+   <div class="pinr">Session PIN: <b id="pinShow">----</b><button class="ib" id="gen" aria-label="New PIN"><span data-i="refresh"></span></button><button class="ib" id="cpy" aria-label="Copy PIN"><span data-i="copy"></span></button></div>
+   <input id="pin" class="hide" inputmode="numeric" maxlength="4">
+   <select id="band" class="hide"><option value="15000">Long range</option><option value="18000">Silent</option></select>
+   <div class="seg2" id="bseg"><button data-b="18000">Silent (18–19.5 kHz)</button><button data-b="15000" class="on">Long Range (15–16.5 kHz)</button></div>
+   <div class="wave" id="wave"><i></i><i></i><i></i><i></i><b><span data-i="speaker" data-s="30"></span></b></div>
+   <div class="row2"><button class="btn" id="go">Start Broadcast</button><span class="dot" id="gdot"></span></div>
+   <div class="st c" id="s1">Keep device volume at max for optimal acoustic range</div></div>
+  <div class="card qrc"><div><b>Dynamic QR Fallback</b><div class="sub">For devices without ultrasonic hardware · Rotates every 30s</div></div><div class="qb hide" id="qrbox"><img id="qr" alt="QR"><small id="qrcd"></small></div><div id="qph">QR appears when you start</div></div>
+  <div class="card"><div class="cth"><b>Live Check-ins</b><button class="btn alt xs" id="tcsv2"><span data-i="download" data-s="16"></span>Export CSV</button></div><span class="pillb" id="sumB">0 Checked In · 0 Sonic · 0 QR</span><div id="lc4"></div></div>
+ </section>
+ <!-- 3.1b Attendees -->
+ <section id="pAt" class="hide"><div class="card"><div class="cth"><b>Live Check-ins</b><button class="btn alt xs" id="tcsv"><span data-i="download" data-s="16"></span>Export CSV</button></div>
+  <span class="pillb"><b id="cnt">0</b> Checked In · <b id="snc">0</b> Sonic · <b id="qrc">0</b> QR</span><div class="st er" id="flags"></div><span id="plist" class="hide"></span><div id="lcAll"></div></div></section>
+ <!-- 3.1c History -->
+ <section id="pHi" class="hide"><div class="card"><div class="cth"><b>Recent Check-ins</b><button class="btn alt xs" id="csv"><span data-i="download" data-s="16"></span>Export CSV</button></div><small>Saved on this phone</small><div id="log"></div><button class="btn alt" id="clr">Clear records</button></div></section>
+ <!-- 3.1d Settings / Profile -->
+ <section id="pSt" class="hide"><div id="stAuth"></div>
+  <div class="card"><b>Mode</b><div class="seg2" id="roleSeg" style="margin-top:10px"><button data-r="host">Host</button><button data-r="attendee">Attendee</button></div>
+   <button class="btn alt" id="wedit">Edit workspace</button><button class="btn alt" id="newS2">New session</button>
+   <div class="trow"><div><b>Offline LocalStorage Sync</b><small>Store check-ins locally when offline</small></div><label class="sw"><input type="checkbox" id="offT"><i></i></label></div></div>
+  <div class="card hide" id="tcard"><b>Teacher tools</b><select id="subj" style="margin:10px 0"><option>DCNN</option><option>HCI</option><option>SE-DevOps</option><option>FSD</option><option>CD</option><option>IoT</option><option>DL</option><option>PE</option><option>Mini-Project</option></select>
+   <input id="sheeturl" placeholder="Google Sheet webhook URL (optional)" style="font-size:14px">
+   <div class="row" style="margin-top:8px"><input id="rrs" placeholder="Reset roll e.g. B301" maxlength="4"><button class="btn alt sm" id="rrb" style="margin:0;width:auto">Reset student</button></div></div></section>
+ <!-- 3.2 Check-In (attendee) -->
+ <section id="p2" class="hide">
+  <div class="card"><div class="cth"><b>Ultrasonic Listener</b><span class="lis hide" id="lisB">● LISTENING</span></div>
+   <div class="sub">Searching for acoustic check-in signal via high-frequency ultrasound</div>
+   <div class="lf wf" style="margin-top:16px"><label for="roll">Student Roll Number (Section B)</label><span data-i="user" data-s="18"></span><input id="roll" list="rl" placeholder="e.g. B301" maxlength="4" autocapitalize="characters" autocomplete="off"><datalist id="rl"></datalist></div><div class="st" id="nm"></div>
+   <div id="live" class="hide"><canvas id="cv" width="520" height="110"></canvas><div style="display:flex;justify-content:space-between" class="sub"><span>14.5 kHz</span><span>20.0 kHz</span></div>
+    <div class="cps"><span>Peak: <b id="pk">—</b></span><span>Signal: <b id="lv">—</b></span><span>PIN: <span id="dg"><span>·</span><span>·</span><span>·</span><span>·</span></span></span></div><div class="lvl"><i id="br"></i></div><div class="st c" id="mic"></div></div>
+   <div class="micw" id="micw"><button class="mic" id="micBtn" aria-label="Start listening"><span data-i="mic" data-s="34"></span></button></div>
+   <button class="btn" id="mark">Mark Attendance</button><div class="st c" id="s2">Tap to start listening for the broadcast.</div></div>
+  <div class="card" style="padding:12px"><button class="btn alt" id="qrAlt" style="margin:0;display:flex;align-items:center;justify-content:center;gap:8px"><span data-i="qr" data-s="18"></span>Scan Host QR Instead</button></div>
+  <div class="card"><div class="cth"><b>Recent Check-ins</b><button class="btn alt xs" id="csv2"><span data-i="download" data-s="16"></span>Export CSV</button></div><small>Saved offline</small><div id="recent"></div></div>
+ </section>
+ <div class="sub" style="text-align:center;margin-top:26px">© 2026 Piyush Deshkar · All rights reserved<br>SonicMark — Ultrasonic Attendance System · BIT Wardha</div>
+</div>
+
+<nav id="nav"></nav>
+<!-- 3.0c Add Session Details -->
+<div class="hide" id="sSess"><div class="lw ww">
+ <div class="wtop"><button class="wback" id="sback" aria-label="Back"><span data-i="back" data-s="22"></span></button><svg viewBox="0 0 80 64" width="30" height="24" style="flex:none"><g stroke-linecap="round" stroke-width="8"><path stroke="#1a73e8" d="M6 25v14M19 17v30"/><path stroke="#ea4335" d="M32 4v56"/><path stroke="#fbbc04" d="M45 21v22"/><path stroke="#34a853" d="M58 14v36"/><path stroke="#1a73e8" d="M71 24v16"/></g></svg><button class="ib" id="sdraft" aria-label="Load draft"><span data-i="draft" data-s="22"></span></button></div>
+ <h1>Add Session Details</h1><div class="sub">Specify details for your acoustic check-in session</div>
+ <div class="seg" id="sseg"></div>
+ <div class="card lc" style="margin-top:0;text-align:left">
+  <div class="lf wf"><label for="sTitle">Event / Class / Session Title</label><span data-i="cal" data-s="18"></span><input id="sTitle" maxlength="80" autocomplete="off" placeholder="e.g., Global Hackathon Keynote"></div>
+  <div class="lf wf"><label for="sSec">Section / Track / Hall</label><span data-i="pin" data-s="18"></span><input id="sSec" maxlength="40" autocomplete="off" placeholder="e.g., Track B · Main Auditorium"></div>
+  <div class="g3"><div class="lf wf"><label for="sDate">Date</label><input id="sDate" type="date"></div><div class="lf wf np"><label for="sFrom">From</label><input id="sFrom" type="time"></div><div class="lf wf np"><label for="sTo">To</label><input id="sTo" type="time"></div></div>
+  <div class="lf wf np"><label for="sDesc">Description / Agenda (Optional)</label><textarea id="sDesc" maxlength="200" placeholder="Opening remarks, agenda, notes…"></textarea></div><div class="sub" style="text-align:right;margin-top:4px" id="sCnt">0/200</div>
+  <div class="trow"><span style="color:var(--mu)"><span data-i="cloud" data-s="24"></span></span><div><b>Offline LocalStorage Sync</b><small>Store check-ins locally when offline</small></div><label class="sw"><input type="checkbox" id="sOff"><i></i></label></div>
+ </div>
+ <div class="st c" id="sst" style="margin-top:10px"></div>
+ <div class="sbot"><button class="btn alt" id="sSave">Save Draft</button><button class="btn" id="sGo">Create &amp; Launch <span data-i="arrow" data-s="18"></span></button></div>
+</div></div>
+<!-- 3.3 Success screen (shown over everything when attendance is marked) -->
+<div class="hide" id="done">
+ <div class="tk"><div class="c"></div><div class="r"></div><div class="r b"></div><svg viewBox="0 0 64 64"><path d="M16 34l12 12 21-26"/></svg></div>
+ <h2>Attendance marked</h2><div class="nm" id="dn"></div>
+ <div class="dt"><div><span>Roll No</span><b id="dr"></b></div><div><span>Decoded PIN</span><b id="dp"></b></div><div><span>Time</span><b id="dt"></b></div></div>
+ <button class="btn" onclick="$('done').classList.add('hide')">Done</button>
+</div>
+
+<!-- 3.4 QR scanner screen (students whose phone has no fingerprint) -->
+<div class="hide" id="cam"><p>Point the camera at the QR on the teacher's phone</p><video id="vid" autoplay playsinline muted></video><button class="btn alt" id="camx">Cancel</button></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script>
+/* ===== SECTION 4: JS CONSTANTS & HELPERS — tone table (2 modes), Section-B roll list, utility functions ===== */
+const $=id=>document.getElementById(id);
+const BANDS=[15000,18000],STEP=150,SET_B=75;     // 2 modes: Long range (15 kHz base) / Silent (18 kHz base). digit d: set A = base+150d, set B = base+75+150d, sync = base+1500
+const SLOT=.16,PAUSE=.26,LOOP=SLOT*6+PAUSE;      // seconds: 6 symbols per loop (sync + 4 digits + check digit) -> ~1.2 s loop
+const LO=14500,HI=20000,FFT=2048;                // meter range (Hz) and FFT size
+const KEY="ultra_att_B_v1";                      // localStorage key
+const ROLLS=Object.fromEntries("B301|Deshkar Piyush Rajesh;B302|Dhurad Prajval Ramdas;B303|Joshi Prashika Prashant;B304|Thakur Pritam Surendrasing;B305|Mankar Purva Pramod;B306|Yadav Radhika Rajesh;B307|Ghodmare Rakhi Anil;B308|Hiwanj Rehant Chandrashekhar;B309|Sayankar Revati Nandu;B310|Kotambkar Ritesh Praful;B311|Deotare Ruchika Anil;B312|Zade Rupesh Dnyaneshwar;B313|Kamble Rushali Manoj;B314|Waskar Rutuja Dineshrao;B315|Sahu Sahil Rajesh;B316|Sahu Sakshi Mukesh;B317|Satone Saloni Dnyaneshwar;B318|Sheikh Samee Alias Aaman Kasim;B319|Borpe Sanchiti Chandrakant;B320|Khan Saniya Sanober Riyaz;B321|Sonwane Sarthak Arvind;B322|Chhoyale Satishsing Rajusing;B323|Khan Sauf Firoz;B324|Thakre Sayali Sanjay;B325|Sheikh Shahid Rasool;B326|Bode Shreyas Arvind;B327|Gurav Shreyas Sharad;B328|Choube Shrinath Mukund;B329|Sharma Shrushti Gopal;B330|Mandhane Siya Sanjay;B331|Deole Siya Vishal;B332|Sneha Kishor Domkawale;B333|Barwal Soham Vidyacharansing;B334|Pawar Sonali Sudhirrao;B335|Gaikwad Suhani Padmakar;B336|Shrivastava Tanishq Rajesh;B337|Dhote Tanuja Gajanan;B338|Dongare Tejas Darshan;B339|Somnathe Tejas Prakash;B340|Kale Utkarsh Mohan;B341|Mishra Vaishnavi Sanjay;B342|Dandade Vedika Vijay;B343|Singh Vijayalaxmi Vishalmohan Singh;B344|Golhar Yash Diwakar;B345|Potdukhe Yash Gajanan;B346|Asera Yash Radheshyam;B347|Madankar Yashashwini Sanjay;B348|Dhumale Yograj Ranjitsingh;B349|Zunaira Shahed Khan;B350|Vaibhavi kishor Pachade;B351|Vaibhavi Sachin Bandewar;B352|Vansh Mohan Hande;B353|Saniya Nasirkhan Pathan;B354|Mrunali Raut;B355|Tanvi Umesh Ghodmare;B356|VANSH PRAVIN BAKARE;B357|Siddhi Vinodsingh Thakur;B358|Shraddha Gawai;B359|Shravani Rajesh Meshram;B360|Mohini Ganesh Deulkar;B361|Soham Shrikant Bijwar;B362|Sukanya Dekate;B363|Harsh Rajkumar Tidke;B364|Reva Raspaile".split(";").map(s=>s.split("|")));   // roll -> student name (B301-B364)
+const fOf=(d,set,b)=>b+STEP*d+SET_B*set;
+const TONES=BANDS.flatMap(b=>[{f:b+1500,l:"M"},...[0,1].flatMap(s=>[...Array(10)].map((_,d)=>({f:fOf(d,s,b),l:""+s+d})))]);   // receiver listens to both modes (42 tones)
+const check=p=>p.reduce((s,v,i)=>s+v*[1,3,7,9][i],0)%10;   // 5th symbol = weighted checksum (rejects wrong decodes)
+const say=(id,msg,cls="")=>{$(id).textContent=msg;$(id).className="st "+cls;};  // status line helper
+const newCtx=()=>new (window.AudioContext||window.webkitAudioContext)();
+const records=()=>JSON.parse(localStorage.getItem(KEY)||"[]");
+
+/* ===== SECTION 5: TABS — switch between System Mode and Attendee Mode ===== */
+const tab=n=>nav(n===1?"bc":"ci");   // tabs now live in the bottom nav (SECTION 9c)
+$("t1").onclick=()=>tab(1);$("t2").onclick=()=>tab(2);
+
+/* ===== SECTION 6: TRANSMITTER (Phone 1) — OscillatorNode plays: [sync] [d1] [d2] [d3] [d4] [check] then a short pause, in a loop ===== */
+/* Digits alternate between tone set A and B, so a repeated digit (e.g. 1123) still changes frequency -> no silent gaps needed -> fast */
+let tx=null,wakeLock=null,hist=[];            // hist = PINs shown so far (teacher phone checks incoming marks against it)
+$("gen").onclick=()=>{const p=String(Math.floor(Math.random()*1e4)).padStart(4,"0");$("pin").value=p;$("pinShow").textContent=p;};
+$("pin").oninput=e=>{e.target.value=e.target.value.replace(/\D/g,"").slice(0,4);$("pinShow").textContent=e.target.value.padEnd(4,"-");};
+function schedule(t0,digits,b){                       // queue one loop on the audio clock (sample-accurate timing)
+ const g=tx.g.gain,end=t0+6*SLOT;
+ [b+1500,...digits.map((d,i)=>fOf(d,i%2,b))].forEach((f,i)=>tx.o.frequency.setValueAtTime(f,t0+i*SLOT));
+ g.setValueAtTime(0,t0-.005);g.linearRampToValueAtTime(1,t0+.01);g.setValueAtTime(1,end-.012);g.linearRampToValueAtTime(0,end);}   // fade in/out = no clicks
+async function startTx(){
+ const p=$("pin").value;if(!/^\d{4}$/.test(p))return say("s1","Enter or generate a 4-digit PIN first.","er");
+ const b=+$("band").value,C=newCtx();await C.resume();
+ if(C.sampleRate<2.2*(b+1500)){C.close();return say("s1","Audio rate "+C.sampleRate+" Hz is too low for this mode.","er");}
+ const o=C.createOscillator(),g=C.createGain(),d=[...p].map(Number);let digits=[...d,check(d)];
+ g.gain.value=0;o.connect(g);g.connect(C.destination);o.start();
+ tx={C,o,g,b,next:C.currentTime+.2};
+ const pump=()=>{while(tx.next<C.currentTime+3){schedule(tx.next,digits,b);tx.next+=LOOP;}};pump();tx.timer=setInterval(pump,500);
+ hist=[{p,t:Date.now()}];tx.roll=setInterval(()=>{const q=String(Math.floor(Math.random()*1e4)).padStart(4,"0"),dd=[...q].map(Number);   // rolling PIN: new PIN every 15 s
+  digits=[...dd,check(dd)];hist.push({p:q,t:Date.now()});$("pin").value=q;$("pinShow").textContent=q;},15000);
+ $("wave").classList.add("on");$("go").textContent="Stop Broadcast";$("go").classList.add("stop");$("pin").disabled=$("gen").disabled=$("band").disabled=true;
+ say("s1","Broadcasting at "+b/1000+"–"+(b+1500)/1000+" kHz — PIN changes every 15 s…","ok");
+ try{wakeLock=await navigator.wakeLock.request("screen");}catch(e){}}        // keep screen on
+function stopTx(){
+ clearInterval(tx.timer);clearInterval(tx.roll);try{tx.o.stop();tx.C.close();wakeLock&&wakeLock.release();}catch(e){}tx=null;
+ $("wave").classList.remove("on");$("go").textContent="Start Broadcast";$("go").classList.remove("stop");$("pin").disabled=$("gen").disabled=$("band").disabled=false;say("s1","Broadcast stopped.");}
+$("go").onclick=async()=>{                           // teacher only: opens a Firestore class session, then broadcasts
+ if(tx){stopTx();return closeSession();}
+ if(!$("demo").checked){
+  if(!isTeacher())return say("s1","Teacher Google sign-in required (top of the page) — or tick Demo mode.","er");
+  say("s1","Starting class session…");try{await openSession();}catch(e){return say("s1","Could not start session: "+(e.code||e.message),"er");}}
+ await startTx();if(!tx)closeSession();};
+
+/* ===== SECTION 7: DECODER — turns the stream of detected tone labels into a PIN (pure logic, no audio/DOM) ===== */
+function makeDecoder(onProgress,onPin){              // called once per animation frame with a tone label ("M","03"...) or null
+ let cur=null,run=0,gap=0,digs=null,at=0;
+ return(l,now)=>{
+  if(l===null){if(++gap>=3){cur=null;run=0;}return;}                         // 3 silent frames = pause between loops
+  gap=0;if(l===cur)run++;else{cur=l;run=1;}
+  if(run!==3)return;                                                         // tone stable for 3 frames -> one symbol
+  if(digs&&now-at>700)digs=null;at=now;                                      // too slow -> start again
+  if(l==="M"){digs=[];return onProgress(digs);}                              // sync tone: start collecting
+  if(!digs)return;
+  if(+l[0]!==digs.length%2){digs=null;return onProgress(null);}              // wrong tone set for this position -> noise
+  digs.push(+l[1]);onProgress(digs.slice(0,4));
+  if(digs.length<5)return;
+  const p=digs.slice(0,4),ok=check(p)===digs[4];digs=null;                   // 5th symbol must match the checksum
+  ok?onPin(p.join("")):onProgress("bad");};}
+
+/* ===== SECTION 8: RECEIVER (Phone 2) — mic -> AnalyserNode (FFT) -> check the known tones -> decoder -> save ===== */
+let rx=null;
+function drawSpec(d,sr){                             // live spectrum graph for the debug meter
+ const c=$("cv"),x=c.getContext("2d"),W=c.width,H=c.height,bw=sr/FFT,X=f=>(f-LO)/(HI-LO)*W,b0=Math.floor(LO/bw);
+ x.fillStyle="#0b1220";x.fillRect(0,0,W,H);x.setLineDash([3,4]);
+ TONES.forEach(t=>{x.strokeStyle=t.l==="M"?"#7a5af8":"#33425e";x.beginPath();x.moveTo(X(t.f),0);x.lineTo(X(t.f),H);x.stroke();});
+ x.setLineDash([]);x.beginPath();
+ for(let b=b0;b<=Math.ceil(HI/bw);b++){const y=H-Math.min(1,Math.max(0,(d[b]+110)/80))*H;b===b0?x.moveTo(X(b*bw),y):x.lineTo(X(b*bw),y);}
+ x.strokeStyle="#35d07f";x.lineWidth=1.5;x.stroke();x.fillStyle="#8ea0bd";x.font="10px sans-serif";x.fillText(LO/1000+"k",2,11);x.fillText("20k",W-24,11);}
+function stopListen(){
+ if(!rx)return;cancelAnimationFrame(rx.raf);try{rx.st.getTracks().forEach(t=>t.stop());rx.C.close();}catch(e){}rx=null;
+ $("mark").textContent="Mark Attendance";$("mark").classList.remove("stop");}
+function showDigits(a){[...$("dg").children].forEach((s,i)=>{const v=Array.isArray(a)&&a[i]!==undefined;s.textContent=v?a[i]:"·";s.className=v?"f":"";});}
+async function finish(roll,pin){
+ if($("demo").checked)return demoSave(roll,pin);                    // PIN decoded -> fingerprint -> Firestore -> success screen
+ stopListen();$("live").classList.add("hide");say("s2","PIN verified ✓ — now confirm with your fingerprint.","ok");
+ try{const live=await liveSession(),st=(await fs.doc("students/"+roll).get()).data(),
+   ch=new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(live.sid+roll+pin))),     // challenge ties the fingerprint to THIS class + PIN
+   a=await navigator.credentials.get({publicKey:{challenge:ch,allowCredentials:[{type:"public-key",id:unb64(st.credId)}],userVerification:"required",timeout:60000}});
+  await saveRec(roll,"bio",{pin,sig:b64(a.response.signature),ad:b64(a.response.authenticatorData),cd:b64(a.response.clientDataJSON)},live);}
+ catch(e){fail(e);}}
+async function startListen(){
+ const roll=$("roll").value.trim().toUpperCase();$("roll").value=roll;
+ if(!ROLLS[roll])return say("s2","Roll number not found in Section B (B301–B364).","er");
+ if(!$("demo").checked&&(!cloud||!me))return say("s2","Sign in with Google first (top of the page) — or tick Demo mode.","er");
+ try{if(!$("demo").checked){const st=await claim(roll);                                              // link this roll to this Google account (first time only)
+  if(!(await hasBio()))return qrFlow(roll);                                   // old phone, no fingerprint/screen lock -> scan teacher's QR
+  if(!st.credId){say("s2","First time: set up your fingerprint — approve the prompt.");await enrollBio(roll);}}}
+ catch(e){return fail(e);}
+ $("live").classList.remove("hide");showDigits(null);
+ let st;try{st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});}   // filters would remove ultrasound
+ catch(e){return say("s2","Microphone blocked ("+(e.name||e)+"). Use HTTPS/localhost and allow the mic.","er");}
+ const C=newCtx(),A=C.createAnalyser();await C.resume();A.fftSize=FFT;A.smoothingTimeConstant=0;C.createMediaStreamSource(st).connect(A);
+ const d=new Float32Array(A.frequencyBinCount),bw=C.sampleRate/FFT,b0=Math.floor(LO/bw),b1=Math.ceil(HI/bw);
+ const dec=makeDecoder(p=>p==="bad"?say("s2","Checksum mismatch — listening again…"):showDigits(p),pin=>finish(roll,pin));
+ const tmp=new Float32Array(b1-b0+1);
+ rx={C,st};$("mark").textContent="Stop Listening";$("mark").classList.add("stop");
+ say("mic","Mic active · "+C.sampleRate+" Hz"+(C.sampleRate<40000?" — low rate: only Long-range mode works":""));say("s2","Listening… keep phones close to Phone 1.");
+ const loop=t=>{
+  A.getFloatFrequencyData(d);
+  tmp.set(d.subarray(b0,b1+1));tmp.sort();const med=tmp[tmp.length>>1];                    // noise floor = median of the band
+  let best=null,bp=-200;                                                                  // look ONLY at the known tone bins (narrowband = more sensitive)
+  TONES.forEach(o=>{const k=Math.round(o.f/bw),p=Math.max(d[k-1],d[k],d[k+1]);if(p>bp){bp=p;best=o;}});
+  const snr=bp-med,ok=snr>8&&bp>-115,tn=ok?best.l:null;                                   // tone must be 8 dB above noise
+  dec(tn,t);drawSpec(d,C.sampleRate);
+  $("pk").textContent=ok?(best.f/1000).toFixed(2)+" kHz":"—";$("lv").textContent=(snr>0?"+":"")+Math.round(snr)+" dB";$("hd").textContent=!ok?"—":tn==="M"?"SYNC":"digit "+tn[1];
+  $("br").style.width=Math.max(0,Math.min(100,snr*4))+"%";$("br").style.background=ok?"#1e8e3e":"#6b778c";
+  if(rx)rx.raf=requestAnimationFrame(loop);};
+ rx.raf=requestAnimationFrame(loop);}
+$("mark").onclick=()=>rx?stopListen():startListen();
+$("roll").oninput=e=>{const r=e.target.value.trim().toUpperCase();say("nm",ROLLS[r]?"✓ "+ROLLS[r]:"",ROLLS[r]?"ok":"");};
+$("rl").innerHTML=Object.keys(ROLLS).map(r=>`<option value="${r}">${ROLLS[r]}</option>`).join("");
+
+/* ===== SECTION 9: CLOUD — Firebase Google sign-in, Firestore class session, teacher panel, rotating QR, login screen ===== */
+/* Firestore: live/current = open class · students/{roll} = roll linked to a Google account + fingerprint id · attendance/{sid_roll} = marks · tokens/{id} = one-time QR codes */
+const TEACHERS=["co.2024.prdeshkar@bitwardha.ac.in","class11art@gmail.com"];   // teacher Google accounts — keep the same list in firestore.rules
+let fs,auth,me=null,sid=null,cur=null,qrTimer,tokUnsub,unsub=[],rows=[],rej=new Set(),shT;const cloud=typeof firebase!=="undefined";
+if(cloud){firebase.initializeApp({apiKey:"AIzaSyBi6AbQT6KUthLbsFnH5qQawNTDuV7r65o",authDomain:"ultrasonic-attendence-system.firebaseapp.com",projectId:"ultrasonic-attendence-system",storageBucket:"ultrasonic-attendence-system.firebasestorage.app",messagingSenderId:"695004433406",appId:"1:695004433406:web:fc65ac26c25972ab094eaf",measurementId:"G-WSMYY5EXXS"});
+ auth=firebase.auth();fs=firebase.firestore();fs.enablePersistence({synchronizeTabs:true}).catch(()=>0);}   // persistence = marks are queued when offline
+const isTeacher=()=>!!me&&me.emailVerified&&TEACHERS.includes(me.email);
+const TS=()=>firebase.firestore.FieldValue.serverTimestamp(),hex=n=>[...crypto.getRandomValues(new Uint8Array(n))].map(b=>b.toString(16).padStart(2,"0")).join("");
+$("gin").onclick=()=>{if(!cloud)return say("sa","Firebase could not load — check internet.","er");
+ me?auth.signOut():auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>say("sa","Sign-in failed: "+(e.code||e.message),"er"));};
+cloud&&auth.onAuthStateChanged(u=>{me=u;$("who").textContent=u?u.email+(isTeacher()?" · Teacher":""):"Not signed in";$("gin").textContent=u?"Sign out":"Sign in with Google";$("tcard").classList.toggle("hide",!isTeacher());say("sa","");});
+function qrImg(t){const q=qrcode(0,"M");q.addData(t);q.make();return q.createDataURL(6,4);}
+async function rotate(){                             // new one-time QR token (called after every scan and every 30 s)
+ if(!sid)return;const old=cur,id=hex(12);cur=id;
+ try{await fs.doc("tokens/"+id).set({sid,at:TS()});}catch(e){return say("s1","QR error: "+(e.code||e.message),"er");}
+ $("qr").src=qrImg("sm1|"+sid+"|"+id);old&&fs.doc("tokens/"+old).delete().catch(()=>0);
+ tokUnsub&&tokUnsub();tokUnsub=fs.doc("tokens/"+id).onSnapshot(s=>{if(!s.exists&&cur===id)rotate();});}   // token deleted by a student's scan -> make the next one
+async function openSession(){
+ sid=Date.now().toString(36)+hex(2);rej.clear();$("flags").textContent="";await fs.doc("live/current").set({sid,open:true,subject:$("subj").value,teacher:me.email,startedAt:TS()});
+ unsub.push(fs.collection("attendance").where("sid","==",sid).onSnapshot(q=>{      // teacher phone = trusted checker: wrong/expired PIN or same phone twice -> mark is deleted
+  q.docs.forEach(d=>{const r=d.data();if(rej.has(d.id)||!r.ts)return;const t=r.ts.toMillis(),
+   bad=r.method==="bio"&&!hist.some(h=>h.p===r.pin&&t>=h.t-3000&&t-h.t<45000)?"wrong or expired PIN"
+    :r.dev&&q.docs.some(o=>o.id!==d.id&&o.data().dev===r.dev&&o.data().ts&&o.data().ts.toMillis()<t)?"same phone as another roll":"";
+   if(bad){rej.add(d.id);d.ref.delete().catch(()=>0);$("flags").textContent+="✗ "+r.roll+" rejected ("+bad+")  ";}});
+  rows=q.docs.filter(d=>!rej.has(d.id)).map(d=>d.data());
+  $("cnt").textContent=rows.length;$("qrc").textContent=rows.filter(r=>r.method==="qr").length;$("plist").textContent=rows.map(r=>r.roll).join("  ");syncSheet();}));
+ $("qrbox").classList.remove("hide");rotate();qrTimer=setInterval(rotate,30000);}
+function closeSession(){
+ if(!sid)return;syncSheet(1);clearInterval(qrTimer);tokUnsub&&tokUnsub();unsub.forEach(f=>f());unsub=[];$("qrbox").classList.add("hide");
+ cur&&fs.doc("tokens/"+cur).delete().catch(()=>0);fs.doc("live/current").set({sid,open:false,teacher:me.email,endedAt:TS()}).catch(()=>0);sid=cur=null;}
+const dl=(n,t)=>Object.assign(document.createElement("a"),{download:n,href:URL.createObjectURL(new Blob([t],{type:"text/csv"}))}).click();
+$("tcsv").onclick=()=>rows.length&&dl("session_attendance.csv","Roll,Name,Method,Time\n"+rows.map(r=>[r.roll,`"${r.name}"`,r.method,r.ts?r.ts.toDate().toISOString():""].join(",")).join("\n"));
+$("rrb").onclick=()=>{const r=$("rrs").value.trim().toUpperCase();if(!ROLLS[r])return say("s1","Enter a valid roll like B301.","er");
+ fs.doc("students/"+r).delete().then(()=>say("s1","Reset "+r+" — student can register a new phone/account.","ok")).catch(e=>say("s1",""+(e.message||e),"er"));};
+
+/* Google Sheets: the teacher phone sends ALL marks of the class in ONE request (batch, 4 s after the last change) to an Apps Script webhook */
+$("sheeturl").value=localStorage.sm_sheet||"";$("sheeturl").onchange=e=>{localStorage.sm_sheet=e.target.value.trim();syncSheet(1);};
+function syncSheet(now){
+ clearTimeout(shT);const u=localStorage.sm_sheet,s0=sid,sub=$("subj").value;if(!u||!s0)return;
+ shT=setTimeout(()=>fetch(u,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({sid:s0,subject:sub,date:new Date().toLocaleDateString("en-IN"),workspace:curWs||null,session:curSess||null,roster:Object.entries(ROLLS),
+  rows:rows.map(r=>({roll:r.roll,name:r.name,method:r.method,time:r.ts?r.ts.toDate().toLocaleTimeString("en-IN"):""}))})}).then(r=>r.json()).then(j=>say("s1",j.ok?"Google Sheet updated ✓":"Sheet error: "+j.error,j.ok?"ok":"er")).catch(()=>say("s1","Google Sheet sync failed — check the webhook URL.","er")),now?0:4000);}
+
+/* Login screen: pick a role, then Google sign-in or roll number -> opens the app on the right tab (Host = System Mode, Attendee = Attendee Mode). "Custom" = demo mode (no login) */
+let lrole=localStorage.sm_role||"attendee",wasIn=false,entering=0,curWs=null,curSess=null;
+const chips=()=>[...$("roles").children].forEach(b=>b.classList.toggle("on",b.dataset.r===lrole));chips();
+$("roles").onclick=e=>{const b=e.target.closest("button");if(b){lrole=b.dataset.r;localStorage.sm_role=lrole;chips();}};
+function goApp(){$("sLogin").classList.add("hide");useSess(sLoad());tab(lrole==="host"?1:2);if(lrole==="host"&&!curSess)showSess();}   // opens the dashboard (called by enterApp in SECTION 9b)
+async function gsign(){
+ if(!cloud){say("lsa","Firebase could not load — check internet, or choose Custom for demo mode.","er");return 0;}
+ try{await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider());return 1;}catch(e){say("lsa","Sign-in failed: "+(e.code||e.message),"er");return 0;}}
+$("lgin").onclick=async()=>{if(await gsign())enterApp();};
+$("lcont").onclick=async()=>{
+ const id=$("lmid").value.trim().toUpperCase();
+ if(lrole==="custom"){$("demo").checked=true;if(ROLLS[id])$("roll").value=id;return enterApp();}               // demo mode: no login
+ if(lrole==="attendee"&&!ROLLS[id])return say("lsa","Enter your Section B roll number (B301–B364), or tap Sign in with Google.","er");
+ if(ROLLS[id]){$("roll").value=id;$("roll").dispatchEvent(new Event("input"));}
+ if(!me&&!await gsign())return;enterApp();};
+cloud&&auth.onAuthStateChanged(u=>{if(u){wasIn=true;if(!$("sLogin").classList.contains("hide"))enterApp();}else if(wasIn){wasIn=false;entering=0;$("sWork").classList.add("hide");wsApply(null);$("sLogin").classList.remove("hide");}});   // already signed in -> skip login; signed out -> back to login
+
+/* ===== SECTION 9b: WORKSPACE — step 2 of 2 after login. Saved on the phone (localStorage) + Firestore workspaces/{uid}. Works even if the cloud write fails ===== */
+const DEFSUB=$("hsub").textContent;
+const WT={event:{o:"e.g., Google Developer Group, Acme Corp, MIT",n:"e.g., Global Hackathon 2026 or Computer Engg",s:"e.g., Track B, Section B, Hall 4",c:["All-Hands","Workshop","Lecture","Meetup"]},
+ class:{o:"e.g., BIT Wardha, Computer Engg Dept",n:"e.g., DCNN or Software Engineering",s:"e.g., Section B, Room 204",c:["Theory","Practical","Tutorial","Seminar"]},
+ custom:{o:"e.g., My Club, Team Alpha",n:"e.g., Weekly Sync or Orientation Day",s:"e.g., Group, Batch or Room",c:["Meeting","Training","Webinar","Other"]}};
+let wType="event",wCat="",wEdit=0;
+const wu=()=>me||(cloud&&auth&&auth.currentUser)||null;                       // current Google user (or null)
+const wsKey=()=>"sm_ws_"+(wu()?wu().uid:"guest");
+const wsWait=ms=>new Promise((_,j)=>setTimeout(()=>j({code:"timeout"}),ms));
+function wsLocal(){try{return JSON.parse(localStorage.getItem(wsKey())||"null");}catch(e){return null;}}
+async function wsLoad(){                                                       // phone copy first; else try the cloud copy (new phone / cleared data)
+ let w=wsLocal();
+ if(!w&&cloud&&wu()&&!$("demo").checked){
+  try{const s=await Promise.race([fs.doc("workspaces/"+wu().uid).get(),wsWait(4000)]);
+   if(s.exists){w=s.data();delete w.updatedAt;localStorage.setItem(wsKey(),JSON.stringify(w));}}catch(e){}}
+ return w;}
+function wsApply(w){curWs=w||null;chip();}
+function wsSkin(t){                                                            // placeholders + quick chips follow the Event / Class / Custom tab
+ wType=WT[t]?t:"event";const c=WT[wType];
+ [...$("wseg").children].forEach(b=>b.classList.toggle("on",b.dataset.t===wType));
+ $("wOrg").placeholder=c.o;$("wName").placeholder=c.n;$("wSec").placeholder=c.s;$("wchips").innerHTML="";
+ c.c.forEach(n=>{const b=document.createElement("button");b.textContent=n;b.className=n===wCat?"on":"";
+  b.onclick=()=>{wCat=wCat===n?"":n;[...$("wchips").children].forEach(x=>x.classList.toggle("on",x.textContent===wCat));};$("wchips").appendChild(b);});}
+function showWs(w,edit){
+ wEdit=edit?1:0;wCat=w&&w.cat||"";$("wOrg").value=w?w.org:"";$("wName").value=w?w.name:"";$("wSec").value=w?w.section||"":"";
+ wsSkin(w?w.type:"event");say("wst","");$("sWork").classList.remove("hide");}
+async function enterApp(){                                                     // after login: workspace already set -> dashboard, else show step 2
+ if(entering)return;entering=1;say("lsa","Loading your workspace…");
+ const w=await wsLoad();say("lsa","");
+ if(w){wsApply(w);return goApp();}
+ $("sLogin").classList.add("hide");showWs(null,0);}
+$("wseg").onclick=e=>{const b=e.target.closest("button");if(b){wCat="";wsSkin(b.dataset.t);}};
+$("wedit").onclick=()=>showWs(curWs,1);
+$("wback").onclick=()=>{$("sWork").classList.add("hide");if(!wEdit){entering=0;$("sLogin").classList.remove("hide");}};
+$("wskip").onclick=()=>{$("sWork").classList.add("hide");if(!wEdit)goApp();};
+$("wcont").onclick=async()=>{
+ const w={type:wType,org:$("wOrg").value.trim().slice(0,60),name:$("wName").value.trim().slice(0,60),section:$("wSec").value.trim().slice(0,40),cat:wCat};
+ if(!w.org)return say("wst","Enter your organization or workspace name.","er");
+ if(!w.name)return say("wst","Enter the event, class or session name.","er");
+ localStorage.setItem(wsKey(),JSON.stringify(w));wsApply(w);
+ const u=wu();
+ if(cloud&&u&&!$("demo").checked){say("wst","Saving…");
+  try{await Promise.race([fs.doc("workspaces/"+u.uid).set({...w,updatedAt:TS()}),wsWait(5000)]);}
+  catch(e){say("sa","Workspace saved on this phone (cloud: "+(e.code||e.message)+").","er");}}      // never blocks the app: the phone copy is enough
+ $("sWork").classList.add("hide");if(!wEdit)goApp();};
+[$("wOrg"),$("wName"),$("wSec")].forEach(i=>i.addEventListener("keydown",e=>{if(e.key==="Enter")$("wcont").click();}));
+
+/* ===== SECTION 10: FINGERPRINT (WebAuthn passkey) & QR FALLBACK — student side ===== */
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))),unb64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const hasBio=()=>window.PublicKeyCredential?PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(()=>false):Promise.resolve(false);   // false = no fingerprint / screen lock
+const fail=e=>say("s2",e&&e.name==="NotAllowedError"?"Fingerprint cancelled or not recognised (or this is not the phone you registered). Attendance NOT marked.":e&&e.code==="permission-denied"?"Not allowed: already marked, class closed, or this roll is linked to another Google account.":""+(e&&e.message||e),"er");
+async function claim(roll){                          // first time: link roll -> Google account (nobody else can take it later)
+ const r=fs.doc("students/"+roll),s=await r.get();
+ if(s.exists){if(s.data().uid!==me.uid)throw "This roll number is linked to another Google account — ask the teacher to reset it.";return s.data();}
+ const d={uid:me.uid,at:TS()};await r.set(d);return d;}
+async function liveSession(){const s=await fs.doc("live/current").get();if(!s.exists||!s.data().open)throw "No class is open right now — ask the teacher to start the session.";return s.data();}
+async function enrollBio(roll){                      // creates the passkey: the phone asks for fingerprint / screen lock once
+ const c=await navigator.credentials.create({publicKey:{challenge:crypto.getRandomValues(new Uint8Array(32)),rp:{name:"SonicMark",id:location.hostname},
+  user:{id:new TextEncoder().encode(me.uid),name:me.email,displayName:roll+" "+ROLLS[roll]},pubKeyCredParams:[{type:"public-key",alg:-7},{type:"public-key",alg:-257}],
+  authenticatorSelection:{authenticatorAttachment:"platform",userVerification:"required",residentKey:"preferred"},timeout:60000}});
+ await fs.doc("students/"+roll).update({credId:b64(c.rawId),pub:b64(c.response.getPublicKey?c.response.getPublicKey():new ArrayBuffer(0)),bioAt:TS()});}
+function scanQR(){                                   // back camera; BarcodeDetector if the phone has it, else the small jsQR library
+ return new Promise(async res=>{
+  let st;try{st=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});}catch(e){say("s2","Camera blocked ("+(e.name||e)+"). Allow camera access.","er");return res(null);}
+  const v=$("vid"),c=document.createElement("canvas"),x=c.getContext("2d",{willReadFrequently:true}),bd=window.BarcodeDetector&&new BarcodeDetector({formats:["qr_code"]});let over=0;
+  const end=r=>{over=1;st.getTracks().forEach(t=>t.stop());$("cam").classList.add("hide");res(r);};
+  v.srcObject=st;$("cam").classList.remove("hide");$("camx").onclick=()=>end(null);
+  if(!bd&&!window.jsQR)await new Promise(r=>{const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";s.onload=s.onerror=r;document.head.appendChild(s);});
+  const tick=async()=>{if(over)return;
+   try{if(v.videoWidth){let t=null;
+    if(bd){const r=await bd.detect(v);t=r[0]&&r[0].rawValue;}
+    else if(window.jsQR){c.width=v.videoWidth>>1;c.height=v.videoHeight>>1;x.drawImage(v,0,0,c.width,c.height);const q=jsQR(x.getImageData(0,0,c.width,c.height).data,c.width,c.height);t=q&&q.data;}
+    if(t)return end(t);}}catch(e){}
+   setTimeout(tick,150);};tick();});}
+async function qrFlow(roll){                         // phones without fingerprint: scan the teacher's one-time QR instead
+ try{say("s2","No fingerprint on this phone — scan the QR on the teacher's phone.");
+  const t=await scanQR();if(!t)return say("s2","Scan cancelled — attendance NOT marked.","er");
+  const m=/^sm1\|(\w+)\|(\w+)$/.exec(t);if(!m)return say("s2","That is not a SonicMark QR code.","er");
+  const live=await liveSession();if(live.sid!==m[1])return say("s2","This QR is from a different class session.","er");
+  await saveRec(roll,"qr",{qr:m[2]},live);}catch(e){fail(e);}}
+function demoSave(roll,pin){                       // Demo mode: no login / cloud — only to show the ultrasonic PIN working
+ stopListen();$("live").classList.add("hide");const ts=new Date().toISOString(),all=records();all.push({roll,name:ROLLS[roll],pin:pin+" (demo)",ts});localStorage.setItem(KEY,JSON.stringify(all));
+ $("dr").textContent=roll;$("dn").textContent=ROLLS[roll];$("dp").textContent=pin+" · demo";$("dt").textContent=new Date(ts).toLocaleString("en-IN");
+ $("done").classList.remove("hide");ding();say("s2","Done (demo mode — not saved to the cloud).","ok");renderLog();}
+async function saveRec(roll,method,extra,live){      // writes the mark to Firestore (QR uses a transaction: the token is deleted in the same step = usable once)
+ const lk="sm_last_"+live.sid;if(localStorage[lk]&&localStorage[lk]!==roll)throw "This phone already marked another roll in this class (one phone = one attendance).";   // device lock
+ const dev=localStorage.sm_dev||(localStorage.sm_dev=hex(8)),id=live.sid+"_"+roll,rec={sid:live.sid,roll,name:ROLLS[roll],uid:me.uid,email:me.email,method,dev,ts:TS(),...extra},ref=fs.doc("attendance/"+id);let note="";
+ if(method==="qr")await fs.runTransaction(async t=>{const k=fs.doc("tokens/"+extra.qr);if(!(await t.get(k)).exists)throw "This QR was already used or expired — scan the new one.";t.delete(k);t.set(ref,rec);});
+ else if(await Promise.race([ref.set(rec).then(()=>0),new Promise(r=>setTimeout(()=>r(1),7000))]))note=" (saved offline — uploads when internet returns)";
+ localStorage[lk]=roll;const ts=new Date().toISOString(),all=records();all.push({roll,name:ROLLS[roll],pin:method==="qr"?"QR":extra.pin,ts,subj:live.subject||""});lsSave(all);
+ $("dr").textContent=roll;$("dn").textContent=ROLLS[roll];$("dp").textContent=method==="qr"?"QR ✓":extra.pin;$("dt").textContent=new Date(ts).toLocaleString("en-IN");
+ $("done").classList.remove("hide");ding();say("s2","Done."+note,"ok");renderLog();}
+
+/* ===== SECTION 11: RECORDS — localStorage table, CSV download, clear ===== */
+function renderLog(){
+ const a=records().reverse();
+ $("log").innerHTML=a.length?"<table><tr><th>Roll</th><th>Name</th><th>PIN</th><th>Time</th></tr>"+a.map(r=>`<tr><td>${r.roll}</td><td>${r.name}</td><td>${r.pin}</td><td>${new Date(r.ts).toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"})}</td></tr>`).join("")+"</table>":"<small>No attendance saved yet.</small>";}
+$("clr").onclick=()=>{if(confirm("Delete all saved records on this phone?")){localStorage.removeItem(KEY);renderLog();}};
+$("csv").onclick=()=>{
+ const a=records();if(!a.length)return;
+ const l=Object.assign(document.createElement("a"),{download:"attendance_B.csv",href:URL.createObjectURL(new Blob(["Roll,Name,PIN,Timestamp\n"+a.map(r=>[r.roll,`"${r.name}"`,r.pin,r.ts].join(",")).join("\n")],{type:"text/csv"}))});l.click();};
+
+/* ===== SECTION 9c: APP SHELL — bottom nav, session details, host console, check-in UI (overrides drawSpec + renderLog above) ===== */
+const IC_={mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',speaker:'<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',wave:'<path d="M4 10v4M8 6v12M12 3v18M16 8v8M20 11v2"/>',people:'<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6"/>',history:'<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',sliders:'<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',refresh:'<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',download:'<path d="M12 4v11m-4-4 4 4 4-4M5 20h14"/>',plus:'<path d="M12 5v14M5 12h14"/>',qr:'<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M8 12h8"/>',cal:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',pin:'<path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',cloud:'<path d="M7 18a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6 1.5A3.4 3.4 0 0 1 17 18z"/>',draft:'<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5"/>',back:'<path d="M19 12H5m6-6-6 6 6 6"/>',arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>',check:'<path d="m5 12 5 5 9-10"/>'};
+const icons=r=>(r||document).querySelectorAll("[data-i]").forEach(e=>{const s=e.dataset.s||20;e.innerHTML='<svg viewBox="0 0 24 24" width="'+s+'" height="'+s+'" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+IC_[e.dataset.i]+'</svg>';});icons();
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const lsOn=()=>localStorage.sm_off!=="0",lsSave=a=>{if(lsOn())localStorage.setItem(KEY,JSON.stringify(a));};
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,10);
+
+/* --- navigation: Host = Broadcast / Attendees / History / Settings, Attendee = Check-In / History / Profile --- */
+const NAV={host:[["bc","Broadcast","wave"],["at","Attendees","people"],["hi","History","history"],["st","Settings","sliders"]],attendee:[["ci","Check-In","wave"],["hi","History","history"],["st","Profile","user"]]};
+const VW={bc:"p1",at:"pAt",hi:"pHi",st:"pSt",ci:"p2"},TT={bc:"Host Console",at:"Attendees",hi:"History",st:"Settings",ci:"Check-In"};let view="";
+function nav(v){
+ const it=NAV[lrole==="host"?"host":"attendee"];if(!it.some(i=>i[0]===v))v=it[0][0];
+ if(view==="ci"&&v!=="ci")stopListen();view=v;
+ Object.entries(VW).forEach(([k,id])=>$(id).classList.toggle("hide",k!==v));
+ $("ttl").textContent=lrole!=="host"&&v==="st"?"Profile":TT[v];
+ $("nav").innerHTML=it.map(i=>'<button data-v="'+i[0]+'" class="'+(i[0]===v?"on":"")+'"><span data-i="'+i[2]+'"></span>'+i[1]+'</button>').join("");icons($("nav"));
+ $("newS").classList.toggle("hide",lrole!=="host");[...$("roleSeg").children].forEach(b=>b.classList.toggle("on",b.dataset.r===(lrole==="host"?"host":"attendee")));scrollTo(0,0);}
+$("nav").onclick=e=>{const b=e.target.closest("button");b&&nav(b.dataset.v);};
+$("roleSeg").onclick=e=>{const b=e.target.closest("button");if(b){lrole=b.dataset.r;localStorage.sm_role=lrole;chips();nav(lrole==="host"?"bc":"ci");}};
+function chip(){$("hsub").textContent=curSess?curSess.title:curWs?curWs.name:"SonicMark";}
+function setAv(){const u=wu(),a=$("av");a.textContent=u&&u.photoURL?"":(u&&u.email||"S")[0].toUpperCase();a.style.backgroundImage=u&&u.photoURL?"url("+u.photoURL+")":"";}
+cloud&&auth.onAuthStateChanged(setAv);setAv();$("av").onclick=()=>nav("st");$("stAuth").appendChild($("auth"));
+$("offT").checked=lsOn();$("offT").onchange=$("sOff").onchange=e=>{localStorage.sm_off=e.target.checked?"1":"0";$("offT").checked=$("sOff").checked=e.target.checked;};$("sOff").checked=lsOn();
+
+/* --- Host console: PIN copy, mode buttons, live badge, QR countdown, export --- */
+$("cpy").onclick=()=>{const p=$("pinShow").textContent;navigator.clipboard&&navigator.clipboard.writeText(p).then(()=>say("s1","PIN "+p+" copied","ok")).catch(()=>0);};
+$("bseg").onclick=e=>{const b=e.target.closest("button");if(!b||$("band").disabled)return;$("band").value=b.dataset.b;sync();};
+function sync(){[...$("bseg").children].forEach(b=>b.classList.toggle("on",b.dataset.b===$("band").value));}
+new MutationObserver(()=>{const on=$("wave").classList.contains("on");$("liveB").classList.toggle("hide",!on);$("gdot").classList.toggle("on",on);$("bseg").style.opacity=on?.55:1;sync();}).observe($("wave"),{attributes:true});sync();
+let qrT=0;new MutationObserver(()=>qrT=Date.now()).observe($("qr"),{attributes:true,attributeFilter:["src"]});
+setInterval(()=>{if(!$("qrbox").classList.contains("hide"))$("qrcd").textContent="Code rotates in "+Math.max(0,30-((Date.now()-qrT)/1e3|0))+"s";},1000);
+$("tcsv2").onclick=()=>$("tcsv").click();$("csv2").onclick=()=>$("csv").click();
+
+/* --- live check-in list (teacher) --- */
+const ago=t=>{const s=(Date.now()-t)/1e3|0;return s<45?"Just now":s<3600?(s/60|0)+"m ago":s<86400?(s/3600|0)+"h ago":new Date(t).toLocaleDateString("en-IN",{day:"numeric",month:"short"});},COL=["#1a73e8","#ea4335","#f9ab00","#188038","#9334e6"];
+function renderCI(){
+ const ms=r=>r.ts?r.ts.toMillis():Date.now(),L=rows.slice().sort((a,b)=>ms(b)-ms(a)),q=L.filter(r=>r.method==="qr").length,t=L.length;
+ $("cnt").textContent=t;$("snc").textContent=t-q;$("qrc").textContent=q;$("sumB").textContent=t+" Checked In · "+(t-q)+" Sonic · "+q+" QR";
+ const li=L.map(r=>'<div class="ci"><span class="avs" style="background:'+COL[(+r.roll.slice(1))%5]+'">'+esc(r.name[0])+'</span><div class="cn"><b>'+esc(r.name)+'</b><small>'+r.roll+'</small></div><span class="mt"><span data-i="'+(r.method==="qr"?"qr":"wave")+'" data-s="14"></span>'+(r.method==="qr"?"QR Scan":"Sonic")+" · "+ago(ms(r))+'</span></div>');
+ const e='<small>No check-ins yet.</small>';$("lcAll").innerHTML=li.join("")||e;$("lc4").innerHTML=li.slice(0,4).join("")||e;icons($("lcAll"));icons($("lc4"));}
+new MutationObserver(renderCI).observe($("plist"),{childList:true,characterData:true,subtree:true});setInterval(renderCI,30000);renderCI();
+
+/* --- attendee: colourful spectrum, mic button, QR button, recent list --- */
+function drawSpec(d,sr){const c=$("cv"),x=c.getContext("2d"),W=c.width,H=c.height,bw=sr/FFT,N=64,b0=Math.floor(LO/bw),sp=Math.max(1,(HI-LO)/N/bw);
+ x.clearRect(0,0,W,H);x.strokeStyle="rgba(128,134,139,.4)";x.setLineDash([3,4]);[.12*H,.88*H].forEach(y=>{x.beginPath();x.moveTo(0,y);x.lineTo(W,y);x.stroke();});x.setLineDash([]);x.lineCap="round";x.lineWidth=W/N*.45;
+ for(let i=0;i<N;i++){let m=-200;for(let k=0;k<sp;k++){const v=d[Math.floor(b0+i*sp+k)];if(v>m)m=v;}
+  const h=Math.min(1,Math.max(.05,(m+110)/70))*H*.9,cx=(i+.5)*W/N;x.strokeStyle=["#4285f4","#ea4335","#fbbc04","#34a853"][Math.floor(i/N*4)];x.beginPath();x.moveTo(cx,H/2-h/2);x.lineTo(cx,H/2+h/2);x.stroke();}}
+$("micBtn").onclick=()=>$("mark").click();
+new MutationObserver(()=>{const on=$("mark").classList.contains("stop");$("micw").classList.toggle("on",on);$("lisB").classList.toggle("hide",!on);}).observe($("mark"),{attributes:true});
+$("qrAlt").onclick=async()=>{const roll=$("roll").value.trim().toUpperCase();if(!ROLLS[roll])return say("s2","Enter your roll number (B301–B364) first.","er");
+ if(!me)return say("s2","Sign in with Google first (Profile tab).","er");try{await claim(roll);}catch(e){return fail(e);}qrFlow(roll);};
+const when=ts=>{const d=new Date(ts),n=new Date(),tm=d.toLocaleTimeString("en-IN",{hour:"numeric",minute:"2-digit"});return n-d<6e4?"Just now":d.toDateString()===n.toDateString()?tm:new Date(n-864e5).toDateString()===d.toDateString()?"Yesterday · "+tm:d.toLocaleDateString("en-IN",{day:"numeric",month:"short"})+" · "+tm;};
+function renderLog(){const a=records().reverse(),li=r=>{const q=String(r.pin).startsWith("QR");return '<div class="rc"><span class="ok"><span data-i="check" data-s="16"></span></span><div class="cn"><b>'+esc(r.subj||(curWs&&curWs.name)||r.name)+'</b><small class="chip">'+(q?"QR Scan":"Sonic · PIN "+esc(String(r.pin).replace(" (demo)","")))+'</small></div><span class="tm">'+(Date.now()-new Date(r.ts)<6e4?'<b style="color:#188038;font-weight:500">Checked in</b><br>':"")+when(r.ts)+'</span></div>';},e='<small>No attendance saved yet.</small>';
+ $("recent").innerHTML=a.slice(0,3).map(li).join("")||e;$("log").innerHTML=a.map(li).join("")||e;icons($("recent"));icons($("log"));}
+
+/* --- Add Session Details screen --- */
+const SP={event:"e.g., Global Hackathon Keynote",class:"e.g., Computer Networks — Unit 4",session:"e.g., Weekly Standup"};let sType="event",sTmr;
+const sKey=()=>"sm_sess_"+(wu()?wu().uid:"guest"),dKey=()=>"sm_draft_"+(wu()?wu().uid:"guest");
+const sLoad=()=>{try{const s=JSON.parse(localStorage.getItem(sKey())||"null");return s&&s.date===today()?s:null;}catch(e){return null;}};
+function useSess(s){curSess=s;[...$("subj").querySelectorAll(".cs")].forEach(o=>o.remove());
+ if(s){const o=document.createElement("option");o.className="cs";o.textContent=o.value=s.title;$("subj").prepend(o);$("subj").value=s.title;}chip();}
+function sSkin(t){sType=SP[t]?t:"event";$("sseg").innerHTML=[["event","Event"],["class","Class"],["session","Session"]].map(x=>'<button data-t="'+x[0]+'" class="'+(x[0]===sType?"on":"")+'"><svg class="ck" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>'+x[1]+'</button>').join("");$("sTitle").placeholder=SP[sType];}
+function fillS(s){const n=new Date(),p=v=>String(v).padStart(2,"0");sSkin(s?s.type:(curWs&&curWs.type==="class"?"class":"event"));
+ $("sTitle").value=s?s.title:"";$("sSec").value=s?s.section:(curWs&&curWs.section)||"";$("sDate").value=s?s.date:today();
+ $("sFrom").value=s?s.from:p(n.getHours())+":00";$("sTo").value=s?s.to:p((n.getHours()+1)%24)+":00";$("sDesc").value=s?s.desc:"";$("sCnt").textContent=$("sDesc").value.length+"/200";$("sOff").checked=s?s.off:lsOn();say("sst","");}
+function showSess(){fillS(null);$("sSess").classList.remove("hide");}
+const readS=()=>({id:Date.now().toString(36),type:sType,title:$("sTitle").value.trim().slice(0,80),section:$("sSec").value.trim().slice(0,40),date:$("sDate").value||today(),from:$("sFrom").value,to:$("sTo").value,desc:$("sDesc").value.slice(0,200),off:$("sOff").checked,at:new Date().toISOString()});
+$("sseg").onclick=e=>{const b=e.target.closest("button");if(b)sSkin(b.dataset.t);};
+$("sDesc").oninput=e=>$("sCnt").textContent=e.target.value.length+"/200";
+$("newS").onclick=$("newS2").onclick=()=>{showSess();};
+$("sback").onclick=()=>$("sSess").classList.add("hide");
+$("sSave").onclick=()=>{localStorage.setItem(dKey(),JSON.stringify(readS()));say("sst","Draft saved on this phone ✓","ok");};
+$("sdraft").onclick=()=>{try{const d=JSON.parse(localStorage.getItem(dKey())||"null");d?(fillS(d),say("sst","Draft loaded","ok")):say("sst","No draft saved yet.");}catch(e){}};
+$("sGo").onclick=async()=>{const s=readS();if(!s.title)return say("sst","Enter the event, class or session title.","er");
+ localStorage.setItem(sKey(),JSON.stringify(s));localStorage.removeItem(dKey());useSess(s);$("sSess").classList.add("hide");nav("bc");
+ const u=wu();if(cloud&&u&&!$("demo").checked)Promise.race([fs.doc("workspaces/"+u.uid+"/sessions/"+s.id).set({...s,updatedAt:TS()}),wsWait(5000)]).catch(()=>0);   // best effort: the phone copy is enough
+ setTimeout(()=>{if(!tx)$("go").click();},200);};   // Create & Launch = open the console AND start broadcasting
+
+/* ===== SECTION 12: EXTRAS & START-UP — success chime + vibration, installable-app manifest, first render ===== */
+function ding(){                                     // two-note chime + vibration on success
+ try{navigator.vibrate&&navigator.vibrate([40,50,40]);const C=newCtx(),n=C.currentTime;
+  [[784,0],[1175,.12]].forEach(([f,d])=>{const o=C.createOscillator(),g=C.createGain();o.frequency.value=f;o.connect(g);g.connect(C.destination);
+   g.gain.setValueAtTime(.0001,n+d);g.gain.exponentialRampToValueAtTime(.25,n+d+.02);g.gain.exponentialRampToValueAtTime(.0001,n+d+.45);o.start(n+d);o.stop(n+d+.5);});
+  setTimeout(()=>C.close(),900);}catch(e){}}
+$("hi").src=IC;
+try{const m={name:"SonicMark",short_name:"SonicMark",description:"Ultrasonic proximity attendance",start_url:location.href.split("#")[0],display:"standalone",background_color:"#ffffff",theme_color:"#ffffff",
+  icons:[{src:IC,sizes:"192x192 512x512",type:"image/jpeg"}]};
+ document.head.appendChild(Object.assign(document.createElement("link"),{rel:"manifest",href:URL.createObjectURL(new Blob([JSON.stringify(m)],{type:"application/manifest+json"}))}));}catch(e){}
+renderLog();$("gen").click();
+</script></body></html>
